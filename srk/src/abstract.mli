@@ -85,6 +85,17 @@ module Solver : sig
   val add : 'a t -> ?preprocess: ('a formula -> 'a formula)
     -> ('a formula) list -> unit
 
+  (** [with_added_assumptions s bs] returns a modified version of [s]
+      with the added assumption literals [bs]. The resulting solver is
+      equivalent to if you had performed [add s bs]. However, by
+      retaining the unmodified version of [s], you can get the
+      original state back without clobbering learned clauses. *)
+  val with_added_assumptions : 'a t -> 'a formula list -> 'a t
+
+  (** Get a list of assumptions added by all calls to
+      [with_added_assumptions]. *)
+  val get_added_assumptions : 'a t -> 'a formula list
+
   (** Push a fresh entry onto the solver's stack.  Assertions added to the
      formula with [add] are reverted after the entry is [pop]ed off the
      stack. *)

@@ -16,16 +16,14 @@ module Solver = struct
     ; symbols : (symbol * symbol) list
     (* For wedge_hull, need to maintain formulas without preprocessing *)
     ; stack : ('a Formula.t list) A.t
-    ; constants : Symbol.Set.t
-    ; default_assumptions : 'a Formula.t list }
+    ; constants : Symbol.Set.t }
 
   let make srk ?(theory=get_theory srk) tf =
     let stack = A.singleton [TF.formula tf] in
     { solver = Abstract.Solver.make srk ~theory (TF.formula tf)
     ; symbols = TF.symbols tf
     ; stack = stack
-    ; constants = TF.symbolic_constants tf
-    ; default_assumptions = [] }
+    ; constants = TF.symbolic_constants tf }
 
 
   let get_theory s = Abstract.Solver.get_theory s.solver
@@ -34,7 +32,10 @@ module Solver = struct
 
   let get_context s = Abstract.Solver.get_context s.solver
 
-  let get_formula s = mk_and (get_context s) (s.default_assumptions @ A.last s.stack)
+  let get_formula s =
+    mk_and (get_context s)
+      (Abstract.Solver.get_added_assumptions s.solver
+       @ A.last s.stack)
 
   let get_symbols s = s.symbols
 
@@ -76,14 +77,12 @@ module Solver = struct
     A.upd s.stack (A.length s.stack - 1) (fun xs -> formulas@xs)
 
   let with_added_assumptions s assumptions =
-    { s with default_assumptions = assumptions @ s.default_assumptions }
+    { s with solver = Abstract.Solver.with_added_assumptions s.solver assumptions }
 
   let check ?(assumptions=[]) s =
-    let assumptions = assumptions @ s.default_assumptions in
     Abstract.Solver.check ~assumptions s.solver
 
   let get_model ?(assumptions=[]) s =
-    let assumptions = assumptions @ s.default_assumptions in
     Abstract.Solver.get_model ~assumptions s.solver
 
   let abstract s = Abstract.Solver.abstract s.solver
@@ -737,10 +736,10 @@ let split exp solver loop_counter =
   | _ -> mk_and srk split_iter
 
 (* Create a midpoint symbol, or return sym if sym = sym' *)
-let mid_symbol srk (sym, sym') =
+let mid_symbol ?(prefix="mid_") srk (sym, sym') =
   if sym = sym' then sym
   else
-    let mid_name = "mid_" ^ (show_symbol srk sym) in
+    let mid_name = prefix ^ (show_symbol srk sym) in
     mk_symbol srk ~name:mid_name (typ_symbol srk sym)
 
 (* A transition p(x,x') predicate is invariant for a transition relation T(x,x') if
@@ -751,7 +750,7 @@ let invariant_transition_predicates srk tf predicates =
   (* map' sends primed vars to midpoints; map sends unprimed vars to midpoints *)
   let (map', map) =
     List.fold_left (fun (subst1, subst2) (sym, sym') ->
-        let mid = mk_const srk (mid_symbol srk (sym, sym')) in
+        let mid = mk_const srk (mid_symbol ~prefix:"itp_mid_" srk (sym, sym')) in
         (Symbol.Map.add sym' mid subst1,
          Symbol.Map.add sym mid subst2))
       (Symbol.Map.empty, Symbol.Map.empty)
@@ -865,7 +864,7 @@ let phase_graph srk tf candidates algebra =
   logf "start building phase transition graph";
   let (map', map) =
     List.fold_left (fun (subst1, subst2) (sym, sym') ->
-        let mid = mk_const srk (mid_symbol srk (sym, sym')) in
+        let mid = mk_const srk (mid_symbol ~prefix:"pg_mid_" srk (sym, sym')) in
         (Symbol.Map.add sym' mid subst1,
          Symbol.Map.add sym mid subst2))
       (Symbol.Map.empty, Symbol.Map.empty)
@@ -1021,7 +1020,7 @@ let invariant_direction exp solver loop_counter =
     |> invariant_transition_predicates srk (Solver.get_transition_formula solver)
     |> BatArray.of_list
   in
-  (* The predicate induce a parition of the transitions of T by
+  (* The predicates induce a partition of the transitions of T by
      their valuation of the predicates; find the cells of this
      partition *)
   let rec find_cells cells =
@@ -1097,7 +1096,7 @@ let invariant_direction exp solver loop_counter =
       ((exp_group tr_symbols k x)::exp_formulas,
        k::loop_counters)
     | (x::xs) ->
-      let mid = List.map (mid_symbol srk) tr_symbols in
+      let mid = List.map (mid_symbol ~prefix:"id_mid_" srk) tr_symbols in
       let tr_symbols1 =
         BatList.map2 (fun (sym, _) sym' -> (sym, sym')) tr_symbols mid
       in

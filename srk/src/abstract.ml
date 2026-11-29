@@ -94,7 +94,8 @@ module Solver = struct
   type 'a t =
     { solver : 'a smt_solver
     ; context : 'a context
-    ; stack : ('a level) A.t }
+    ; stack : ('a level) A.t
+    ; default_assumptions : 'a Formula.t list }
 
   let to_core srk ~theory phi = match theory with
     | `LIRR -> Syntax.eliminate_floor_mod_div srk phi
@@ -124,9 +125,13 @@ module Solver = struct
     let stack = A.singleton { models = A.create (); formula = phi } in
     { solver = solver
     ; stack = stack
-    ; context = srk }
+    ; context = srk
+    ; default_assumptions = [] }
 
-  let get_formula solver = (A.last solver.stack).formula
+  let get_formula solver =
+    mk_and solver.context
+      ((A.last solver.stack).formula
+       :: solver.default_assumptions)
   let get_context solver = solver.context
   let get_theory solver =
     match solver.solver with
@@ -176,6 +181,7 @@ module Solver = struct
     | `LIRR s -> Lirr.Solver.add s [not_phi]
 
   let get_model ?(assumptions=[]) s =
+    let assumptions = assumptions @ s.default_assumptions in
     match s.solver with
     | `LIRA smt_solver ->
       begin match Smt.StdSolver.get_model ~assumptions smt_solver with
@@ -195,6 +201,7 @@ module Solver = struct
       end
 
   let check ?(assumptions=[]) s =
+    let assumptions = assumptions @ s.default_assumptions in
     match get_model ~assumptions s with
     | `Sat _ -> `Sat
     | `Unsat -> `Unsat
@@ -246,6 +253,11 @@ module Solver = struct
     match s.solver with
     | `LIRA s -> Smt.StdSolver.add s phis'
     | `LIRR s -> Lirr.Solver.add s phis'
+
+  let with_added_assumptions s assumptions =
+    { s with default_assumptions = assumptions @ s.default_assumptions }
+
+  let get_added_assumptions s = s.default_assumptions
 
 end
 

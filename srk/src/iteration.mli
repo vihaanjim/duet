@@ -42,11 +42,6 @@ module Solver : sig
      with the solver. *)
   val add : 'a t -> ('a formula) list -> unit
 
-  (** [with_added_assumptions s bs] returns a modified version of [s]
-      with the added assumption literals [bs]. The resulting solver is
-      equivalent to if you had performed [add s bs]. However, by
-      retaining the unmodified version of [s], you can get the
-      original state back without clobbering learned clauses. *)
   val with_added_assumptions : 'a t -> 'a formula list -> 'a t
 
   (** Push a fresh entry onto the solver's stack.  Assertions added to the
