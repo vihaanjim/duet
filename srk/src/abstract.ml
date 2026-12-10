@@ -207,6 +207,11 @@ module Solver = struct
     | `Unsat -> `Unsat
     | `Unknown -> `Unknown
 
+  (* Does a model satisfy a given formula? *)
+  let sat srk m phi = match m with
+    | `LIRA m -> Interpretation.evaluate_formula m phi
+    | `LIRR m -> Lirr.Model.evaluate_formula srk m phi
+  
   let abstract solver domain =
     (* (As of Oct 2 2026) experimentally, pushing/popping the
        currently conjectured concept at each iteration is cheaper than
@@ -223,18 +228,20 @@ module Solver = struct
       | `Unsat -> prop
       | `Unknown -> domain.top
     in
+    (* Filter models by the added assumption literals *)
+    let srk = get_context solver in
+    let models =
+      A.filter (fun m ->
+          List.for_all (sat srk m) solver.default_assumptions)
+        (A.last solver.stack).models
+    in
     let init =
       A.fold_left
         (fun a m -> domain.join a (domain.of_model m))
         domain.bottom
-        (A.last solver.stack).models
+        models
     in
     fix init
-
-  (* Does a model satisfy a given formula? *)
-  let sat srk m phi = match m with
-    | `LIRA m -> Interpretation.evaluate_formula m phi
-    | `LIRR m -> Lirr.Model.evaluate_formula srk m phi
 
   let add s ?preprocess phis =
     let srk = get_context s in
