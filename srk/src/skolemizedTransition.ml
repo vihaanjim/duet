@@ -107,8 +107,8 @@ module Make
   module AssumptionLiteralFormula : Formula = struct
     type context = { srk: C.t Syntax.context ; solver: C.t Iteration.Solver.t }
 
-    (* Actually, this is specifically an assumption literal. *)
-    type t = C.t formula
+    (* Actually, the first argument is specifically an assumption literal. *)
+    type t = (C.t formula) * (C.t formula)
 
     let mk_context srk =
       let tru = TransitionFormula.identity srk [] in
@@ -122,21 +122,21 @@ module Make
       let b = new_literal ctxt in
       let imp = mk_if ctxt.srk b f in
       Iteration.Solver.add ctxt.solver [imp] ;
-      b
+      (b, f)
 
-    let to_concrete ctxt b =
-      (* todo: get smaller formula? *)
-      mk_and ctxt.srk [b; Iteration.Solver.get_formula ctxt.solver]
+    let to_concrete _ (_, f) = f
 
     let mk_and ctxt l =
-      let conj = mk_and ctxt.srk l in
-      of_concrete ctxt conj
+      let (bs, fs) = List.split l in
+      let conj = mk_and ctxt.srk bs in
+      (of_concrete ctxt conj |> fst, mk_and ctxt.srk fs)
 
     let mk_or ctxt l =
-      let disj = mk_or ctxt.srk l in
-      of_concrete ctxt disj
+      let (bs, fs) = List.split l in
+      let disj = mk_or ctxt.srk bs in
+      (of_concrete ctxt disj |> fst, mk_or ctxt.srk fs)
 
-    let star ctxt b symbols =
+    let star ctxt (b, _) symbols =
       let symbol_set =
         List.fold_left
           (fun set (pre, post) ->
@@ -152,8 +152,9 @@ module Make
       let solver = Iteration.Solver.with_symbols solver ~exists symbols in
       (* compute the closure *)
       logf ~level:`warn
-        "Approximating transitive closure:@.  @[<v 0>%a@]"
-        (Formula.pp srk) (to_concrete ctxt b);
+        "Approximating transitive closure:@.  %a /\\ @.  @[<v 0>%a@]"
+        (Formula.pp srk) b
+        (Formula.pp srk) (Iteration.Solver.get_formula ctxt.solver);
       let closure = Iteration.closure !(T.domain) solver in
       logf ~level:`warn "Approx TC:@.  @[<v 0>%a@]" (Formula.pp srk) closure;
       closure
@@ -291,7 +292,7 @@ module Make
       if VarMap.is_empty disagreements then phi
       else
         let _ = logf ~level:`warn "Irreducible program flow" in
-        to_tr vars' (F.to_concrete q.ctxt phi) |> of_tr vars |> F.of_concrete q.ctxt
+        F.to_concrete q.ctxt phi |> to_tr vars' |> of_tr vars |> F.of_concrete q.ctxt
     else
       let res =
         match Pathexpr.destruct pe with
@@ -347,9 +348,10 @@ module Make
              | Some t -> t
              | None -> fresh_skolem s
            in
-           F.star q.ctxt phi prepost
-           |> substitute_const srk sigma
-           |> F.of_concrete q.ctxt
+           Log.time "stf:star" (fun () -> 
+               F.star q.ctxt phi prepost
+               |> substitute_const srk sigma
+               |> F.of_concrete q.ctxt) ()
         | `Segment pe' ->
            let vars' =
              VarMap.merge (fun _ lu d ->
