@@ -105,38 +105,57 @@ module Make
 
   (* Assumption literal implementation *)
   module AssumptionLiteralFormula : Formula = struct
-    type context = { srk: C.t Syntax.context ; solver: C.t Iteration.Solver.t }
+    module A = BatDynArray
 
-    (* Actually, the first argument is specifically an assumption literal. *)
-    type t = (C.t formula) * (C.t formula)
+    type t = {
+        (* the assumption literal associated with this formula *)
+        b : symbol;
+        (* an explicit formula (smaller than whole clause database) *)
+        f : C.t formula;
+        (* the immediate child clauses (if applicable) *)
+        children : t list
+      }
+
+    type context = { srk: C.t Syntax.context ;
+                     solver: C.t Iteration.Solver.t ;
+                     bs: symbol A.t }
 
     let mk_context srk =
       let tru = TransitionFormula.identity srk [] in
-      { srk; solver = Iteration.Solver.make srk tru }
+      { srk; solver = Iteration.Solver.make srk tru; bs = A.make 100 }
 
-    let new_literal ctxt =
-      mk_symbol ctxt.srk ~name:"b" `TyBool
-      |> mk_const ctxt.srk
+    let add_clause ctxt f =
+      let b = mk_symbol ctxt.srk ~name:"b" `TyBool in
+      let imp = mk_if ctxt.srk (mk_const ctxt.srk b) f in
+      Iteration.Solver.add ctxt.solver [imp] ;
+      A.add ctxt.bs b ;
+      b
 
     let of_concrete ctxt f =
-      let b = new_literal ctxt in
-      let imp = mk_if ctxt.srk b f in
-      Iteration.Solver.add ctxt.solver [imp] ;
-      (b, f)
+      let b = add_clause ctxt f in
+      {b; f; children = []}
 
-    let to_concrete _ (_, f) = f
+    let to_concrete _ {f;_} = f
+
+    let split_list ctxt l = 
+      List.fold_left (fun (bs,fs) {b;f;_} ->
+          ((mk_const ctxt.srk b)::bs,f::fs))
+        ([], [])
+        l
 
     let mk_and ctxt l =
-      let (bs, fs) = List.split l in
-      let conj = mk_and ctxt.srk bs in
-      (of_concrete ctxt conj |> fst, mk_and ctxt.srk fs)
+      let (bs, fs) = split_list ctxt l in
+      let f = mk_and ctxt.srk fs in
+      let b = mk_and ctxt.srk bs |> add_clause ctxt in
+      {b; f; children = l}
 
     let mk_or ctxt l =
-      let (bs, fs) = List.split l in
-      let disj = mk_or ctxt.srk bs in
-      (of_concrete ctxt disj |> fst, mk_or ctxt.srk fs)
+      let (bs, fs) = split_list ctxt l in
+      let f = mk_or ctxt.srk fs in
+      let b = mk_or ctxt.srk bs |> add_clause ctxt in
+      {b; f; children = l}
 
-    let star ctxt (b, _) symbols =
+    let star ctxt clause symbols =
       let symbol_set =
         List.fold_left
           (fun set (pre, post) ->
@@ -147,13 +166,37 @@ module Make
       let exists sym = Symbol.Set.mem sym symbol_set in
       (* Filter out symbols with same pre/post value *)
       let symbols = List.filter (fun (l, u) -> l <> u) symbols in
-      (* add the assumption literal for this formula *)
-      let solver = Iteration.Solver.with_added_assumptions ctxt.solver [b] in
+
+      (* Figure out which clauses could possibly be entailed. *)
+      let module HT = BatHashtbl.Make(Int) in
+      let possibly_entailed = HT.create 991 in
+      let rec add_clauses clause =
+        let i = int_of_symbol clause.b in
+        if HT.mem possibly_entailed i then ()
+        else
+          let () = HT.add possibly_entailed i () in
+          List.iter add_clauses clause.children
+      in
+      add_clauses clause;
+      (* For all clauses that could not possibly be entailed, add
+         their negation as an assumption literal. *)
+      let bs =
+        A.fold_left (fun acc b ->
+            if HT.mem possibly_entailed (int_of_symbol b) then acc
+            else (mk_not ctxt.srk (mk_const ctxt.srk b)) :: acc)
+          [mk_const ctxt.srk clause.b]
+          ctxt.bs
+      in
+      
+      (* Add the assumption literals for this formula and set the
+         correct symbols. *)
+      let solver = Iteration.Solver.with_added_assumptions ctxt.solver bs in
       let solver = Iteration.Solver.with_symbols solver ~exists symbols in
-      (* compute the closure *)
+
+      (* Compute the closure *)
       logf ~level:`warn
-        "Approximating transitive closure:@.  %a /\\ @.  @[<v 0>%a@]"
-        (Formula.pp srk) b
+        "Approximating transitive closure of %s:@.  @[<v 0>%a@]"
+        (show_symbol ctxt.srk clause.b)
         (Formula.pp srk) (Iteration.Solver.get_formula ctxt.solver);
       let closure = Iteration.closure !(T.domain) solver in
       logf ~level:`warn "Approx TC:@.  @[<v 0>%a@]" (Formula.pp srk) closure;
