@@ -73,6 +73,7 @@ module Make
     val mk_and : context -> t list -> t
     val mk_or : context -> t list -> t
     val star : context -> t -> (symbol * symbol) list -> C.t formula
+    val check : context -> t -> [ `Sat | `Unsat | `Unknown ]
   end
 
   (* Default formula implementation *)
@@ -101,6 +102,7 @@ module Make
       let closure = Iteration.closure !(T.domain) (Iteration.Solver.make srk tf) in
       logf ~level:`warn "Approx TC:@.  @[<v 0>%a@]" (Formula.pp srk) closure;
       closure
+    let check = Smt.is_sat
   end
 
   (* Assumption literal implementation *)
@@ -155,18 +157,7 @@ module Make
       let b = mk_or ctxt.srk bs |> add_clause ctxt in
       {b; f; children = l}
 
-    let star ctxt clause symbols =
-      let symbol_set =
-        List.fold_left
-          (fun set (pre, post) ->
-            set |> Symbol.Set.add pre |> Symbol.Set.add post)
-          Symbol.Set.empty
-          symbols
-      in
-      let exists sym = Symbol.Set.mem sym symbol_set in
-      (* Filter out symbols with same pre/post value *)
-      let symbols = List.filter (fun (l, u) -> l <> u) symbols in
-
+    let generate_assumptions ctxt clause =
       (* Figure out which clauses could possibly be entailed. *)
       let module HT = BatHashtbl.Make(Int) in
       let possibly_entailed = HT.create 991 in
@@ -180,30 +171,45 @@ module Make
       add_clauses clause;
       (* For all clauses that could not possibly be entailed, add
          their negation as an assumption literal. *)
-      let bs =
-        A.fold_left (fun acc b ->
-            if HT.mem possibly_entailed (int_of_symbol b) then acc
-            else (mk_not ctxt.srk (mk_const ctxt.srk b)) :: acc)
-          [mk_const ctxt.srk clause.b]
-          ctxt.bs
+      A.fold_left (fun acc b ->
+          if HT.mem possibly_entailed (int_of_symbol b) then acc
+          else (mk_not ctxt.srk (mk_const ctxt.srk b)) :: acc)
+        [mk_const ctxt.srk clause.b]
+        ctxt.bs
+
+    let star ctxt clause symbols =
+      let symbol_set =
+        List.fold_left
+          (fun set (pre, post) ->
+            set |> Symbol.Set.add pre |> Symbol.Set.add post)
+          Symbol.Set.empty
+          symbols
       in
-      
+      let exists sym = Symbol.Set.mem sym symbol_set in
+      (* Filter out symbols with same pre/post value *)
+      let symbols = List.filter (fun (l, u) -> l <> u) symbols in
+
       (* Add the assumption literals for this formula and set the
          correct symbols. *)
+      let bs = generate_assumptions ctxt clause in
       let solver = Iteration.Solver.with_added_assumptions ctxt.solver bs in
       let solver = Iteration.Solver.with_symbols solver ~exists symbols in
 
       (* Compute the closure *)
       logf ~level:`warn
-        "Approximating transitive closure of %s:@.  @[<v 0>%a@]"
-        (show_symbol ctxt.srk clause.b)
+        "Approximating transitive closure of %s:%d:@.  @[<v 0>%a@]"
+        (show_symbol ctxt.srk clause.b) (int_of_symbol clause.b)
         (Formula.pp srk) (Iteration.Solver.get_formula ctxt.solver);
       let closure = Iteration.closure !(T.domain) solver in
       logf ~level:`warn "Approx TC:@.  @[<v 0>%a@]" (Formula.pp srk) closure;
       closure
 
+    let check ctxt clause =
+      let bs = generate_assumptions ctxt clause in
+      Iteration.Solver.check ~assumptions:bs ctxt.solver
   end
 
+  (* module F = ConcreteFormula *)
   module F = AssumptionLiteralFormula
 
   type edge_weight =
@@ -430,26 +436,29 @@ module Make
     in
     let table = Pathexpr.mk_table () in
     Pathexpr.eval_nested ~table ~algebra
-  
+
+  (* Guess which variables to use (this is always correct on
+     reducible flow graphs!) *)
+  let guess_vars q pe =
+    let pre = match src pe with
+      | Some s -> q.length_to s
+      | None -> VarMap.empty
+    in
+    VarMap.merge (fun _ l d ->
+        let l = Option.value ~default:0 l in
+        let d = Option.value ~default:0 d in
+        Some (l, l + d))
+      pre (q.length pe)
+
   let transition q pe =
     match Pathexpr.destruct pe with
     | `Zero -> T.zero
     | `One -> T.one
     | _ ->
-       (* Guess which variables to use (this is always correct on
-          reducible flow graphs!) *)
-       let pre = match src pe with
-         | Some s -> q.length_to s
-         | None -> VarMap.empty
-       in
-       let vars =
-         VarMap.merge (fun _ l d ->
-                let l = Option.value ~default:0 l in
-                let d = Option.value ~default:0 d in
-                Some (l, l + d))
-           pre (q.length pe)
-       in
-       f q pe vars |> F.to_concrete q.ctxt |> to_tr vars
+       let vars = guess_vars q pe in
+       f q pe vars
+       |> F.to_concrete q.ctxt
+       |> to_tr vars
 
   let summarize_iterative
         ~weight rg v
@@ -517,6 +526,16 @@ module Make
   let path_weight query tgt =
     WeightedGraph.RecGraph.pathexpr query.query tgt
     |> transition query
+
+  let check_reachability query tgt =
+    let pe = WeightedGraph.RecGraph.pathexpr query.query tgt in
+    match Pathexpr.destruct pe with
+    | `Zero -> `Unsat
+    | `One -> `Sat
+    | _ ->
+       guess_vars query pe
+       |> f query pe
+       |> F.check query.ctxt
 
   let call_weight query call =
     WeightedGraph.RecGraph.call_pathexpr query.query call

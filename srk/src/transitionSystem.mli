@@ -74,6 +74,12 @@ module Make
      starting at a given vertex. *)
   val omega_path_weight : query -> (transition,'b) Pathexpr.omega_algebra -> 'b
 
+  (** Check whether the given vertex is reachable. [`Sat] indicates
+      that the vertex is reachable. [`Unsat] indicates that it is
+      not. [`Unknown] means it is unknown whether the vertex is
+      reachable or not. *)
+  val check_reachability : query -> vertex -> [ `Sat | `Unsat | `Unknown ]
+
   (** Project out local variables from each transition that are referenced
       only by that transition. *)
   val remove_temporaries : t -> t

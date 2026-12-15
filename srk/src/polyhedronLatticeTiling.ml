@@ -213,6 +213,11 @@ end = struct
     let is_proposition phi =
       match Syntax.Formula.destruct srk phi with
       | `Proposition (`App (_, [])) | `Proposition (`Var _) -> true
+      | `Not psi ->
+         begin match Formula.destruct srk psi with
+         | `Proposition (`App (_, [])) | `Proposition (`Var _) -> true
+         | _ -> false
+         end
       | _ -> false
     in
     match Syntax.Formula.destruct srk atom with

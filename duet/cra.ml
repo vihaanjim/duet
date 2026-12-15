@@ -768,22 +768,33 @@ let make_transition_system rg =
     Call ((RG.block_entry rg block).did, (RG.block_exit rg block).did)
   in
   let assertions = ref SrkUtil.Int.Map.empty in
-  let add_assert v e =
-    assertions := SrkUtil.Int.Map.add v e (!assertions)
+  let add_assert tg v phi loc msg =
+    let phi =
+      if Syntax.get_theory srk = `LIRA && !monotone then
+        Nonlinear.uninterpret srk phi
+      else phi
+    in
+    let neg = Ctx.mk_not phi |> SrkSimplify.simplify_terms srk in
+    let v' = (Def.mk (Assume Bexpr.ktrue)).did in
+    let tg = WG.add_vertex tg v' in
+    let neg_label = Weight (linearize_weight (K.assume neg)) in
+    let tg = WG.add_edge tg v neg_label v' in
+    assertions := SrkUtil.Int.Map.add v' (loc, msg) (!assertions) ;
+    tg
   in
   let ts =
     BatEnum.fold (fun ts (block, graph) ->
         let tg =
           RG.G.fold_vertex (fun def tg ->
               let tg = WG.add_vertex tg def.did in
-              let label =
+              let (tg, label) =
                 match def.dkind with
                 | Call (None, AddrOf (Variable (func, OffsetNone)), []) ->
-                  call_edge func
+                  (tg, call_edge func)
                 | Assert (phi, msg) ->
                   let condition = tr_bexpr phi in
-                  add_assert def.did (condition, Def.get_location def, msg);
-                  Weight (linearize_weight (K.assume condition))
+                  let tg = add_assert tg def.did condition (Def.get_location def) msg in
+                  (tg, Weight (linearize_weight (K.assume condition)))
                 | AssertMemSafe (expr, msg) ->
                   let condition =
                     match tr_expr expr with
@@ -794,9 +805,9 @@ let make_transition_system rg =
                         Ctx.mk_lt p.ptr_pos p.ptr_width
                       ]
                   in
-                  add_assert def.did (condition, Def.get_location def, msg);
-                  Weight (linearize_weight (K.assume condition))
-                | _ -> Weight (weight def)
+                  let tg = add_assert tg def.did condition (Def.get_location def) msg in
+                  (tg, Weight (linearize_weight (K.assume condition)))
+                | _ -> (tg, Weight (weight def))
               in
               RG.G.fold_succ
                 (fun succ tg -> WG.add_edge tg def.did label succ.did)
@@ -868,23 +879,12 @@ let analyze file =
       let (ts, assertions) = make_transition_system rg in
       (*TSDisplay.display ts;*)
       let query = mk_query ts entry in
-      assertions |> SrkUtil.Int.Map.iter (fun v (phi, loc, msg) ->
+      assertions |> SrkUtil.Int.Map.iter (fun v (loc, msg) ->
+          (* Note: path isn't used when !monotone = true. *)
           let path = TS.path_weight query v in
-          let sigma sym =
-            match V.of_symbol sym with
-            | Some v when K.mem_transform v path ->
-              K.get_transform v path
-            | _ -> Ctx.mk_const sym
-          in
-          let phi =
-            if Syntax.get_theory srk = `LIRA && !monotone then
-              Nonlinear.uninterpret srk phi
-            else phi
-          in
-          let phi = Syntax.substitute_const Ctx.context sigma phi in
           let path_condition =
-            Ctx.mk_and [K.guard path; Ctx.mk_not phi]
-            |> SrkSimplify.simplify_terms srk
+            K.to_transition_formula path
+            |> TransitionFormula.formula
           in
           logf "Path condition to %s:%d:@\n%a"
             loc.Cil.file
@@ -893,7 +893,7 @@ let analyze file =
           dump_goal loc path_condition;
           if !monotone then
             begin
-              match Smt.is_sat Ctx.context path_condition with
+              match TS.check_reachability query v with
               | `Sat -> Report.log_error loc msg
               | `Unsat -> Report.log_safe ()
               | `Unknown ->

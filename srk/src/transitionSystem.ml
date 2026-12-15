@@ -85,6 +85,7 @@ module Make
   type t = (T.t label) WG.t
 
   let path_weight = STF.path_weight
+  let check_reachability = STF.check_reachability
   let call_weight = STF.call_weight
   let omega_path_weight = STF.omega_path_weight
 

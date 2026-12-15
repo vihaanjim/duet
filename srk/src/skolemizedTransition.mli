@@ -47,6 +47,9 @@ module Make
   val path_weight : query -> WeightedGraph.vertex -> T.t
 
   val call_weight : query -> WeightedGraph.RecGraph.call -> T.t
+  
   val omega_path_weight : query -> (T.t,'b) Pathexpr.omega_algebra -> 'b
+
+  val check_reachability : query -> WeightedGraph.vertex -> [ `Sat | `Unsat | `Unknown ]
 
 end
